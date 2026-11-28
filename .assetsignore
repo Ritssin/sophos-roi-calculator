@@ -1,0 +1,23 @@
+# Dev and repo files — do not publish as static assets
+# This file lives in the assets directory (repo root; see wrangler.jsonc).
+README.md
+tests/
+tools/
+.git/
+.gitignore
+.assetsignore
+wrangler.jsonc
+wrangler.toml
+.wrangler
+.dev.vars*
+.env*
+node_modules/
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+*.pdf
+*.log
+scenario-exports/
+previews/
