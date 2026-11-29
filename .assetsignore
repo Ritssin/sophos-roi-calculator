@@ -21,3 +21,8 @@ Thumbs.db
 *.log
 scenario-exports/
 previews/
+# Worker source, migrations and package files (served by the Worker, never as assets)
+src/
+migrations/
+package.json
+package-lock.json

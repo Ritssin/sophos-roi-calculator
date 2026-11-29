@@ -1,11 +1,32 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "sophos-roi-calculator",
+  "main": "src/worker.js",
   "compatibility_date": "2026-11-27",
   "observability": {
     "enabled": true
   },
   "assets": {
-    "directory": "."
-  }
+    "directory": ".",
+    "binding": "ASSETS",
+    // Every request (including static files) goes through the email gate in src/worker.js.
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "roi-audit",
+      "database_id": "2dda15d3-c86e-4e6c-b22a-a8ec9b8b7b64",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    // Comma-separated @sophos.com addresses that may open /admin/audit when signed in.
+    // Leave empty to use only the ADMIN_KEY secret.
+    "ADMIN_EMAILS": ""
+  },
+  "routes": [
+    { "pattern": "roi.thinkhub.dev", "custom_domain": true }
+  ]
+  // Secrets (set with `wrangler secret put`, never committed): SESSION_SECRET, ADMIN_KEY
 }

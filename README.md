@@ -30,6 +30,12 @@ js/model.js         Pure calculation logic (also runs in Node for tests)
 js/app.js           UI: steps, events, persistence, share link, print summary
 tests/model.test.js Node test for the model (no dependencies)
 tools/build-single-file.js  Optional: bundles everything into ONE offline .html (node tools/build-single-file.js out.html)
+src/worker.js       Cloudflare Worker: @sophos.com email gate, sessions, audit logging, /admin/audit viewer
+src/auth.js         Pure helpers: email validation, HMAC-signed session tokens (tested in Node)
+migrations/         D1 schema for the audit log (0001_audit_log.sql)
+tests/auth.test.mjs Node test for email validation and cookie signing (no dependencies)
+wrangler.jsonc      Worker config: assets + run_worker_first, D1 binding, ADMIN_EMAILS var, custom domain
+.assetsignore       Keeps README, tests, tools, src, migrations and config out of the public assets
 ```
 
 ## Editing prices, products and presets (no coding needed)
@@ -83,9 +89,52 @@ Honesty notes built into the tool:
 
 ```bash
 node tests/model.test.js
+node tests/auth.test.mjs   # email gate: domain rule, lookalikes, cookie signing/tamper/expiry, open-redirect guard
 ```
 
 The London preset reproduces the original worked example: 3-year value £855,400, ROI 247%, payback 5.0 months and 2,218 analyst hours freed.
+
+## Sign-in gate and audit log (Cloudflare deployment)
+
+The hosted copy at **https://roi.thinkhub.dev** runs behind a small Cloudflare Worker (`src/worker.js`). Every request, including CSS and JS, goes through the Worker first (`assets.run_worker_first: true`).
+
+**How sign-in works**
+- Visitors without a session see a sign-in page that asks for a work email.
+- Only addresses ending in exactly `@sophos.com` are accepted (case-insensitive, trimmed). Lookalikes such as `@sophos.com.evil`, `@uk.sophos.com` or `@evilsophos.com` are rejected with a friendly message, and the attempt is logged.
+- On success the Worker sets `roi_session`, an **HMAC-SHA256 signed** cookie (`HttpOnly; Secure; SameSite=Lax`, **7 days**) carrying the email and expiry. The signing key is the `SESSION_SECRET` Worker secret.
+- The calculator header shows **"Signed in as name@sophos.com"** with a **Sign out** button (injected server-side with HTMLRewriter). Sign out is `/auth/logout`.
+- Rotating `SESSION_SECRET` signs everyone out.
+
+> **Limitation:** there is no email verification. Anyone who types any `@sophos.com` address gets in, and the log records what they typed. Treat this as a "speed bump + audit trail", not strong authentication. For real identity, put **Cloudflare Access** (one-time PIN to @sophos.com addresses, or Sophos' SSO/IdP) in front of `roi.thinkhub.dev`, or add an emailed one-time code to this Worker.
+
+**What is logged** (D1 database `roi-audit`, table `audit_log`, times in UTC)
+
+| outcome | when |
+|---|---|
+| `allowed` | successful sign-in |
+| `denied` | rejected sign-in (`detail`: `domain_not_allowed`, `invalid_format`, `empty`) |
+| `view` | a signed-in user loads a calculator page (HTML only, not every asset) |
+| `logout` | sign out |
+| `admin_view` / `admin_denied` | audit log opened / refused |
+
+Each row has `ts`, `email`, `outcome`, `ip` (CF-Connecting-IP), `country`, `city`, `user_agent`, `path`, `detail` and `is_test`. The sign-in page tells users that this is recorded.
+
+**Viewing and exporting the log**
+- Open **https://roi.thinkhub.dev/admin/audit?key=ADMIN_KEY** once. The key is swapped for a 12-hour admin cookie and removed from the address bar. Or send it as an `X-Admin-Key` header.
+- Alternatively, list admin addresses in the `ADMIN_EMAILS` var in `wrangler.jsonc` (comma-separated); those users can open `/admin/audit` when signed in. It is empty by default.
+- Filters: `?days=30` (default), `&outcome=denied`, `&email=jane`, `&limit=1000`, `&tests=1` to include rows marked as tests.
+- **Download CSV** button, or `/admin/audit?format=csv` with the same filters. Cells that start with `= + - @` are prefixed with `'` so spreadsheets don't run them as formulas.
+- From the CLI: `npx wrangler d1 execute roi-audit --remote --command "SELECT * FROM audit_log ORDER BY id DESC LIMIT 50"`.
+- Rows are kept until you delete them, for example: `DELETE FROM audit_log WHERE ts < date('now','-365 days')`.
+
+**Deploying with Wrangler**
+```bash
+npx wrangler d1 migrations apply roi-audit --remote   # first time only (already applied)
+npx wrangler secret put SESSION_SECRET                # long random string, e.g. `openssl rand -base64 48`
+npx wrangler secret put ADMIN_KEY                     # key for /admin/audit
+npx wrangler deploy
+```
+Secrets are never committed. `wrangler deploy` keeps existing secrets.
 
 ## Host on GitHub Pages
 
@@ -97,11 +146,11 @@ The London preset reproduces the original worked example: 3-year value £855,400
 2. On GitHub, go to **Settings → Pages → Build and deployment**. Set **Source: Deploy from a branch**, **Branch: `main` / `(root)`**, then click **Save**.
 3. After about a minute the app is live at `https://ritssin.github.io/sophos-roi-calculator/`. Share links work there too, because the state is in the URL `#hash`.
 
-> Consider making the repository **private** (GitHub Pages on private repos needs a paid plan), or keep internal-only talking points out of the public catalog.
+> Consider making the repository **private** (GitHub Pages on private repos needs a paid plan), or keep internal-only talking points out of the public catalog. Note that GitHub Pages has **no sign-in gate**; use the Cloudflare deployment for gated access.
 
 ## Privacy
 
-Nothing leaves the browser. Saved scenarios use `localStorage`, and share links carry the inputs in the URL fragment, which browsers do not send to servers. Avoid putting sensitive customer data in links you share publicly.
+The calculator itself sends nothing to a server: all inputs stay in the browser. The hosted copy logs sign-ins and page views (see *Sign-in gate and audit log*). Otherwise, nothing leaves the browser. Saved scenarios use `localStorage`, and share links carry the inputs in the URL fragment, which browsers do not send to servers. Avoid putting sensitive customer data in links you share publicly.
 
 ## Disclaimer
 
