@@ -1,98 +1,107 @@
-# Sophos ROI Calculator
+# Sophos TCO Calculator
 
-A guided, zero-build ROI and 3-year TCO calculator for **Sophos Sales and SE teams**. It compares a customer's current security stack with a Sophos proposal and produces numbers and talking points for **CFO, Procurement and CISO** conversations.
+A multi-year total-cost calculator for **Sophos Sales and SE teams**. It compares a Sophos proposal with two alternatives (Microsoft and CrowdStrike by default; rename either one) for any customer.
 
-- **Generic and multi-vendor.** Supports CrowdStrike, Palo Alto Networks, Microsoft (Defender / Sentinel), Arctic Wolf, Rapid7, SentinelOne and Other/custom. You can mix vendors in one stack.
-- **Guided in 4 steps:** 1) Customer basics, 2) Current stack, 3) Sophos proposal (mapped from the stack automatically), 4) Results.
-- **Results:** 3-year value, ROI, payback, 3-year TCO, analyst hours freed, MTTD/MTTR, a chart, a 3-year table, and persona talking points tailored to the chosen competitors.
-- **Expected / Conservative** toggle. Advanced assumptions are collapsed by default.
-- **Load example** presets, **Reset**, **Save/Load** (in the browser), **Export/Import JSON**, a **shareable link** (all inputs are stored in the URL), and a one-page **customer summary** for print or PDF.
-- **Offline.** No CDNs, no build step and no server. Double-click `index.html`, or host it on GitHub Pages.
-- **Clean, presentation-ready UI (v2).** Navy hero with live stat tiles, step tabs with counts, white cards, status pills, bar lists, a sticky Back/Next bar with live numbers, and an optional dark theme. Inline SVG icons only; responsive down to tablet width.
+- **Three steps:** 1) Estate, log volume, legacy tooling and people rates, 2) Vendor licences and SIEM, 3) Results.
+- **Results:** cost per vendor for each year and over the term (1–5 years), the saving versus each alternative, a bar chart, a year-1 breakdown, a seller summary (copy, print, share link, JSON export).
+- **Generic.** Endpoint and server counts are separate. Each licence line is per endpoint, per server, per user, per device (endpoints + servers), or one annual amount. Already-owned licences can be sunk (left out) or renewed. SIEM is either included or consumption-priced from GB/day and retention.
+- **Load example → University of Oxford** fills the scenario below. Every price, the GB/day figure and the FTE counts in that preset are **placeholders**, not list prices.
+- **Offline.** No CDNs and no build step. Open `index.html`, or use the Cloudflare deploy. `node tools/build-single-file.js` still bundles one HTML file.
+- **Same theme.** Navy hero, white cards, light/dark, inline SVG only.
 
-> **Important:** every price in this tool is an **illustrative placeholder, not vendor pricing**. Replace the placeholders with the customer's invoices and your Sophos quote. Competitive statements are taken from public vendor pages and Sophos compare pages, and are cited in the app under *Method & sources*.
+> **Important:** nothing in this tool is a Sophos quote or another vendor’s price list. Replace the placeholders with the quote, the customer’s agreements and a measured ingest volume before you share the numbers. The currency symbol does not convert money.
 
 ## Quick start
 
-1. Open `index.html` in Chrome, Edge, Firefox or Safari.
-2. Either pick **Load example** (for instance *CrowdStrike + Palo Alto Cortex logs → Sophos MDR + NG SIEM*) or start at step 1.
-3. Step 2: select the vendors the customer uses, tick their products and overwrite the annual costs.
-4. Step 3: review the suggested Sophos platform and add-ons, adjust prices from your quote, and set when the existing endpoint is retired.
-5. Step 4: present the results. Use **Customer summary (PDF)** for a leave-behind and **Share link** to send the exact scenario to a colleague.
+1. Open `index.html`.
+2. Choose **University of Oxford** from **Load example**, or type an estate in step 1.
+3. On **Vendors**, edit unit prices, owned licences, SIEM charging, analyst FTE, the IR retainer (or ad-hoc), and whether that option retires the legacy tooling.
+4. On **Results**, read the summary, copy it, or use **Download report** / **Share link** / **Export**.
 
 ## Project structure
 
 ```
 index.html          App shell (no inline scripts)
-css/styles.css      Styles, responsive layout and print layout
-js/catalog.js       <- EDIT ME: currencies, default assumptions, Sophos products, competitors, presets, sources
-js/model.js         Pure calculation logic (also runs in Node for tests)
-js/app.js           UI: steps, events, persistence, share link, print summary
-tests/model.test.js Node test for the model (no dependencies)
-tools/build-single-file.js  Optional: bundles everything into ONE offline .html (node tools/build-single-file.js out.html)
-src/worker.js       Cloudflare Worker: @sophos.com email gate, sessions, audit logging, /admin/audit viewer
-src/auth.js         Pure helpers: email validation, HMAC-signed session tokens (tested in Node)
-migrations/         D1 schema for the audit log (0001_audit_log.sql)
-tests/auth.test.mjs Node test for email validation and cookie signing (no dependencies)
-wrangler.jsonc      Worker config: assets + run_worker_first, D1 binding, ADMIN_EMAILS var, custom domain
-.assetsignore       Keeps README, tests, tools, src, migrations and config out of the public assets
+css/styles.css      Theme, layout, print
+js/catalog.js       Currencies, starter defaults, Oxford preset, sources  ← edit prices here
+js/model.js         TCO maths (also runs in Node)
+js/app.js           Steps, persistence, share link, print summary
+tests/model.test.js Node test for the model
+tools/build-single-file.js  Bundle one offline HTML file
+src/worker.js       Cloudflare email gate (unchanged)
+wrangler.jsonc      Worker + assets config (unchanged)
 ```
 
-## Editing prices, products and presets (no coding needed)
+## How a year is costed
 
-Everything an SE is likely to change is in **`js/catalog.js`**. It is a plain JavaScript object, so edit the values and refresh the browser.
+For each vendor, for each year of the term:
 
-| What | Where in `catalog.js` |
+| Piece | Rule |
 |---|---|
-| Default assumptions (growth %, analyst hours, triage %, MDR offload %, MTTD/MTTR, insurance) | `defaults.adv` |
-| Default customer size, currency and analyst cost | `defaults.customer` |
-| Sophos platform tiers (Endpoint / XDR / MDR / MDR Plus) and their per-user and per-server prices | `sophos.platforms` |
-| Sophos add-ons (NG SIEM, ITDR, NDR, Email, Workspace Protection, Firewall, Cloud, Mobile, ...) | `sophos.addons` |
-| Competitors and their product lines (name, categories, unit, price, billing) | `competitors[].products` |
-| Competitor talking points by persona (use `[S#]` to cite a source) | `competitors[].points` |
-| "Load example" presets | `presets` |
-| Public sources shown under *Method & sources* | `sources` |
+| Licences | Billed quantity × unit price. **Additional** follows the estate minus **owned**, until you type a quantity. Owned licences are excluded (sunk) unless **Also charge for renewing already-owned licences** is on. |
+| SIEM | **Included:** £0, whatever the GB/day figure is. **Consumption:** GB/day × 365 × £/GB, plus retention on the days beyond the included window (GB/day × extra days × £/GB-month × 12). That retention figure is a steady state. Ingest grows after year 1; licences do not. Commitment discounts are not a separate tier — lower the £/GB rate to approximate one. **None:** £0. |
+| Incident response | An annual retainer, or incidents × the ad-hoc cost from step 1. |
+| Analysts | FTE × the shared loaded cost. This is a cost of running the option, not a headcount saving. |
+| Legacy tooling | Systems × cost per system + subscription + FTE × cost. Added only when that vendor does **not** replace the tooling. |
+| One-time | Year 1 only (migration / onboarding). |
 
-**Units** set how quantity is calculated from step 1: `user`, `device` (endpoints + servers), `server`, `userserver` (users + servers), `mobile`, or `flat` (one annual amount; use it for ingest- or consumption-billed products).
+**Saving vs an alternative** = that option’s term total − the Sophos term total. Positive means Sophos costs less.
 
-**Categories** drive the automatic Sophos mapping: `endpoint, edr, search, soar, mdr, ir, siem, logstore, retention, identity, ndr, vuln, email, ztna, firewall, mobile, cloud`.
-For example, a competitor line tagged `siem` makes the tool suggest **Sophos Next-Gen SIEM**, and `mdr` raises the suggested platform to **Sophos MDR**. A line is retired automatically only when the selected Sophos products cover all of its categories. Otherwise it is kept, and its cost appears on both sides.
+Sophos stays in the comparison. Either alternative can be switched off. Rename an alternative if the bid is a different vendor and edit its lines.
 
-`billing: "consumption"` marks a line as ingest- or storage-billed. These lines grow each year by the growth assumption, and users can switch this off per line.
+## University of Oxford preset
 
-### Add a preset
+Facts from the scenario (edit them if the estate differs):
 
-```js
-{ id: "my-preset", name: "SentinelOne + Splunk -> Sophos MDR + NG SIEM",
-  customer: { name: "Example", users: 800, endpoints: 800, servers: 40, mobile: 0, currency: "GBP", analysts: 2, analystCost: 60000 },
-  lines: [["s1_complete", {}], ["o_siem", { name: "Splunk (ingest)", price: 80000 }]],
-  platform: "mdr", addons: { ngsiem: true }, endpointPhaseYear: 2, onboarding: 10000,
-  adv: { insPremium: 50000 } }
-```
+- 50,000 endpoints and 10,000 servers, 3-year term, GBP.
+- Users are set **equal to endpoints (50,000)** so ITDR has a quantity. Change this if the identity count is different.
+- Sophos proposal: XDR (endpoints and servers priced apart), Next-Gen SIEM, ITDR, and an IR retainer. Ingest is **included** (no £/GB).
+- Microsoft: 20,000 Microsoft 365 A5 licences already owned. The line is priced on **endpoints + servers (60,000)**, so **40,000 additional** licences are costed and the 20,000 owned are excluded. Sentinel is consumption-priced. Incident response is ad-hoc. Legacy tooling stays.
+- CrowdStrike: per-endpoint, per-server and identity lines, plus a consumption SIEM and a retainer. Legacy tooling stays.
+- Legacy estate: custom NetFlow on **120** systems, plus Elastic. Sophos replaces it; the others do not, until you tick the box.
 
-`lines` lists `[productId, overrides]`. Overrides can set `name`, `price`, `grows` and `retire` (`"auto"`, `1`, `2`, `3` or `"keep"`).
+### Placeholder assumptions to validate
 
-## How the numbers are calculated
+These are the Oxford starting numbers. They are **not** list prices, education agreement prices, or a measured ingest volume. Change them in the form (or in `presets` in `js/catalog.js`) before anyone treats the totals as a case.
 
-- **Current cost per year** = each ticked line × quantity × annual unit cost. Consumption lines grow by the growth % each year.
-- **Sophos cost per year** = platform (users + servers) + enabled add-ons + one-time onboarding (Year 1) + current lines that are still running. These are either in overlap until their retire year, or retained and shown on both sides.
-- **Hard saving** = current cost − Sophos cost.
-- **Soft value** = analyst capacity freed (analysts × loaded cost × % triage × % offloaded, where MDR and XDR have different offload rates) + incident cost avoided (incidents × hours saved × cost per hour) + potential insurance reduction. The **Conservative** scenario counts only the chosen share of soft value.
-- **ROI** = 3-year total value ÷ 3-year Sophos investment (Sophos-side cost excluding retained tools).
-- **Payback** = Year-1 investment ÷ monthly (Year-1 current cost avoided + soft value).
+| Input | Oxford starting value |
+|---|---|
+| Sophos XDR | £42 / endpoint / year |
+| Sophos XDR servers | £75 / server / year |
+| Sophos Next-Gen SIEM | £10 / endpoint-or-server / year, ingest included |
+| Sophos included window | 365 days (published Next-Gen SIEM default is 13 months — the field is editable and does not add a £/GB charge) |
+| Sophos ITDR | £6 / user / year |
+| Sophos IR retainer | £50,000 / year |
+| Sophos analyst effort | 3.0 FTE |
+| Loaded cost | £70,000 / FTE / year (analysts and legacy staff) |
+| Microsoft 365 A5 | £48 / additional licence / year |
+| A5 renewals | Off — 20,000 owned licences are sunk and excluded |
+| Microsoft Sentinel | £3.00 / GB ingested, 90 days included, then £0.08 / GB-month |
+| Daily ingest | 250 GB/day, retention target 365 days, volume +10% / year |
+| Ad-hoc IR | 6 incidents × £35,000 (used for Microsoft) |
+| Microsoft analyst effort | 5.0 FTE |
+| Microsoft replaces NetFlow/Elastic | No |
+| CrowdStrike endpoint / server / identity | £55 / £100 / £8 per year |
+| Falcon Next-Gen SIEM | £2.20 / GB, 7 days included, then £0.10 / GB-month |
+| CrowdStrike IR retainer | £70,000 / year |
+| CrowdStrike analyst effort | 4.0 FTE |
+| CrowdStrike replaces NetFlow/Elastic | No |
+| Legacy cost per system | £2,500 / year × 120 systems |
+| Elastic (or other) subscription | £80,000 / year |
+| Legacy operations | 2.0 FTE |
 
-Honesty notes built into the tool:
-- The standard Sophos MDR/XDR data lake keeps **90 days**. Retention of 12 months or more comes from **Sophos Next-Gen SIEM** (13 months by default, no ingest charges) or the Data Storage 1-year pack.
-- Analyst value is capacity that gets redeployed, not necessarily a headcount reduction. The insurance reduction is potential only.
+On these placeholders the 3-year totals are about **Sophos £12.03m**, **Microsoft £10.12m** (Sophos higher, because the A5 placeholder is low and 20k licences are excluded) and **CrowdStrike £16.08m** (Sophos lower). Sentinel year 1 is about **£340k** of ingest plus retention at 250 GB/day, and the legacy estate is **£520k/year** inside Microsoft and CrowdStrike only. Move GB/day, the A5 rate, or the Sophos unit prices and the ranking changes. That is the point of the placeholders.
 
 ## Test
 
 ```bash
 node tests/model.test.js
-node tests/auth.test.mjs   # email gate: domain rule, lookalikes, cookie signing/tamper/expiry, open-redirect guard
+node tests/auth.test.mjs   # email gate: unchanged
 ```
 
-The London preset reproduces the original worked example: 3-year value £855,400, ROI 247%, payback 5.0 months and 2,218 analyst hours freed.
+`tests/model.test.js` locks the Oxford quantities (40,000 additional A5, Sophos ingest at £0, legacy only on the options that keep it) and the consumption formula.
+
+Scenarios saved by the previous product-line calculator do not load. Share links and browser saves use a new key (`sophosRoi.current.v2`).
 
 ## Sign-in gate and audit log (Cloudflare deployment)
 
@@ -146,7 +155,7 @@ Secrets are never committed. `wrangler deploy` keeps existing secrets.
 2. On GitHub, go to **Settings → Pages → Build and deployment**. Set **Source: Deploy from a branch**, **Branch: `main` / `(root)`**, then click **Save**.
 3. After about a minute the app is live at `https://ritssin.github.io/sophos-roi-calculator/`. Share links work there too, because the state is in the URL `#hash`.
 
-> Consider making the repository **private** (GitHub Pages on private repos needs a paid plan), or keep internal-only talking points out of the public catalog. Note that GitHub Pages has **no sign-in gate**; use the Cloudflare deployment for gated access.
+> Consider making the repository **private** (GitHub Pages on private repos needs a paid plan). GitHub Pages has **no sign-in gate**; use the Cloudflare deployment for gated access.
 
 ## Privacy
 

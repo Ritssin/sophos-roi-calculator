@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Sophos ROI Calculator</title>
-<meta name="description" content="Guided ROI and 3-year TCO calculator for Sophos Sales and SE teams: compare a customer's current security stack with a Sophos proposal.">
+<title>Sophos TCO Calculator</title>
+<meta name="description" content="Multi-year TCO calculator for Sophos Sales and SE teams: compare Sophos with two alternatives, including consumption SIEM, owned licences and legacy tooling.">
 <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <div class="topbar-in">
-    <div class="logo"><span class="wm">SOPHOS</span><span class="vr" aria-hidden="true"></span><span class="app">ROI Calculator</span></div>
+    <div class="logo"><span class="wm">SOPHOS</span><span class="vr" aria-hidden="true"></span><span class="app">TCO Calculator</span></div>
     <div class="tb-right">
       <button type="button" class="icon-btn dark-ghost" id="btnTheme" aria-label="Switch to dark theme"></button>
       <div class="who"><span class="avatar" aria-hidden="true">SE</span><span class="who-t"><b>Sales Engineer</b><small>Sophos team</small></span></div>
@@ -25,6 +25,7 @@
     <label class="select-wrap"><span class="sr-only">Load example</span><i data-ic="folder"></i>
       <select id="presetSel"><option value="">Load example…</option></select></label>
     <div class="actions">
+      <button type="button" class="btn ghost" id="btnNew"><i data-ic="plus"></i>New</button>
       <button type="button" class="btn ghost" id="btnScenarios"><i data-ic="save"></i>Save / Load</button>
       <button type="button" class="btn ghost" id="btnShare"><i data-ic="share"></i>Share link</button>
       <button type="button" class="btn ghost" id="btnExport2"><i data-ic="export"></i>Export</button>
@@ -34,7 +35,7 @@
 
   <section id="hero" class="hero" aria-label="Summary"></section>
 
-  <div class="banner" role="note"><i data-ic="info"></i><span><b>Illustrative defaults: replace with customer invoices and your Sophos quote.</b> No figure here is a published vendor price. Currency changes the symbol only (no FX conversion).</span></div>
+  <div class="banner" role="note"><i data-ic="info"></i><span><b>Placeholder assumptions, not a price list.</b> Replace the unit prices, the GB/day figure and the FTE counts with the quote and the customer’s own numbers. The currency symbol does not convert money.</span></div>
 
   <div class="tabs-card" id="tabs"></div>
 
@@ -51,7 +52,7 @@
   <div class="dlg-h"><h2 id="dlgScenTitle">Save / load scenarios</h2><button type="button" class="icon-btn sm" data-close aria-label="Close"><i data-ic="x"></i></button></div>
   <div class="dlg-b">
     <label for="saveName" class="sr-only">Scenario name</label>
-    <div class="row"><input type="text" id="saveName" placeholder="Scenario name, e.g. Acme - CrowdStrike displacement"><button type="button" class="btn" id="btnSave">Save</button></div>
+    <div class="row"><input type="text" id="saveName" placeholder="Scenario name, e.g. University of Oxford"><button type="button" class="btn" id="btnSave">Save</button></div>
     <p class="hint">Saved in this browser only (localStorage). Use export/import to move scenarios between machines or share with a colleague.</p>
     <ul class="saved" id="savedList"></ul>
     <div class="row"><button type="button" class="btn ghost" id="btnExport">Export JSON</button>
