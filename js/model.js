@@ -1,220 +1,417 @@
 /*
- * Sophos ROI Calculator - MODEL (pure functions, no DOM).
- * Works in the browser (window.ROIModel) and in Node (module.exports) for tests.
+ * Sophos TCO Calculator - MODEL (pure functions, no DOM).
+ * Browser: window.ROIModel. Node tests: module.exports.
+ *
+ * For each vendor and each year of the term:
+ *   licences  = billable qty × unit price, for each licence line
+ *               billable qty = additional only, unless "include renewals" is on
+ *               additional   = estate size − owned, or a typed override
+ *   siem      = 0 when ingest is included or there is no SIEM
+ *               otherwise GB/day × 365 × £/GB, plus retention on the days
+ *               beyond the included window (steady state: GB/day × extra days
+ *               × £/GB/month × 12). Consumption grows by the ingest growth rate.
+ *   ir        = annual retainer, or incidents × ad-hoc cost
+ *   people    = analyst FTE × loaded cost
+ *   legacy    = systems × cost/system + subscription + FTE × cost,
+ *               added only when this vendor does not replace that tooling
+ *   one-time  = year 1 only
+ * Saving versus a competitor = that competitor's term total − Sophos term total
+ * (positive means Sophos costs less).
  */
 (function (root) {
   "use strict";
-  var ENDPOINT_CATS = ["endpoint", "edr"];
-  var TIER_FOR_CAT = { endpoint: 1, edr: 2, search: 2, soar: 2, mdr: 3, ir: 4 };
+
+  var VENDOR_IDS = ["sophos", "microsoft", "crowdstrike"];
+  var UNITS = { endpoint: 1, server: 1, user: 1, device: 1, flat: 1 };
+  var SIEM = { included: 1, consumption: 1, none: 1 };
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   function num(x, d) { x = Number(x); return isFinite(x) ? x : (d || 0); }
+  function clip(s, n) { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n) : s; }
+  function n0(x) { return Math.round(num(x)).toLocaleString("en-GB"); }
+  function fmtMoney(x, sym) {
+  var n = num(x), sign = n < 0 ? "-" : "", a = Math.abs(n), body;
+  if (a >= 100 || Math.abs(a - Math.round(a)) < 1e-6) body = Math.round(a).toLocaleString("en-GB");
+  else body = a.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return sign + (sym || "£") + body;
+}
+  function pct(x) { return Math.round(num(x) * 100) + "%"; }
 
-  function findProduct(cat, pid) {
-    for (var i = 0; i < cat.competitors.length; i++) {
-      var c = cat.competitors[i];
-      for (var j = 0; j < c.products.length; j++) if (c.products[j].id === pid) return { vendor: c, product: c.products[j] };
-    }
-    return null;
+  function termOf(x) {
+    var n = Math.round(num(x, 3));
+    if (n < 1) return 1;
+    if (n > 5) return 5;
+    return n;
+  }
+  function frac(x) {
+    var n = num(x);
+    if (n < 0) return 0;
+    if (n > 1) return 1;
+    return n;
+  }
+  function days(x, d) {
+    var n = Math.round(num(x, d));
+    if (n < 0) return 0;
+    if (n > 3650) return 3650;
+    return n;
+  }
+  function money0(x) { return Math.max(0, num(x)); }
+
+  function unitBasis(unit, c) {
+    if (unit === "endpoint") return money0(c.endpoints);
+    if (unit === "server") return money0(c.servers);
+    if (unit === "user") return money0(c.users);
+    if (unit === "device") return money0(c.endpoints) + money0(c.servers);
+    return 0;
   }
 
-  function lineFromProduct(cat, pid, over) {
-    var f = findProduct(cat, pid); if (!f) return null;
-    var p = f.product; over = over || {};
+  function freshLine(raw, i) {
+    raw = raw || {};
+    var unit = UNITS[raw.unit] ? raw.unit : "endpoint";
     return {
-      uid: pid + "_" + Math.random().toString(36).slice(2, 7), pid: pid, vendor: f.vendor.id,
-      name: over.name || p.name, cats: p.cats.slice(), unit: p.unit,
-      price: over.price != null ? over.price : p.price,
-      grows: over.grows != null ? over.grows : p.billing === "consumption",
-      billing: p.billing, retire: over.retire != null ? over.retire : "auto"
+      id: clip(raw.id || ("line" + (i + 1)), 40),
+      name: clip(raw.name || "Licence", 80),
+      unit: unit,
+      price: money0(raw.price),
+      owned: unit === "flat" ? 0 : money0(raw.owned),
+      qtyMode: raw.qtyMode === "manual" ? "manual" : "estate",
+      additional: money0(raw.additional)
     };
   }
 
-  function defaultState(cat) {
-    var d = cat.defaults;
-    return { v: 1, customer: clone(d.customer), scenario: "Expected", lines: [], platform: null, addons: {}, prices: {},
-             endpointPhaseYear: d.endpointPhaseYear, onboarding: d.onboarding, adv: clone(d.adv), presetId: null };
+  function freshVendor(raw, tmpl, id) {
+    var p = raw || {};
+    var t = tmpl || {};
+    function pick(k, fallback) {
+      if (p[k] != null) return p[k];
+      if (t[k] != null) return t[k];
+      return fallback;
+    }
+    var mode = pick("siemMode", "none");
+    if (!SIEM[mode]) mode = "none";
+    var ir = pick("irMode", "retainer");
+    if (ir !== "adhoc") ir = "retainer";
+    var linesSrc = Array.isArray(p.lines) ? p.lines : (Array.isArray(t.lines) ? t.lines : []);
+    return {
+      id: id,
+      name: clip(pick("name", id), 60),
+      on: id === "sophos" ? true : !!pick("on", true),
+      note: clip(pick("note", ""), 400),
+      countRenewals: !!pick("countRenewals", false),
+      oneTime: money0(pick("oneTime", 0)),
+      lines: linesSrc.slice(0, 12).map(freshLine),
+      siemMode: mode,
+      siemName: clip(pick("siemName", "SIEM"), 80),
+      pricePerGb: money0(pick("pricePerGb", 0)),
+      includedRetentionDays: days(pick("includedRetentionDays", 0), 0),
+      retentionPerGbMonth: money0(pick("retentionPerGbMonth", 0)),
+      irMode: ir,
+      irRetainer: money0(pick("irRetainer", 0)),
+      analystFte: Math.min(500, money0(pick("analystFte", 0))),
+      replacesLegacy: !!pick("replacesLegacy", false)
+    };
   }
+
+  function sanitize(o, cat) {
+    var d = (cat && cat.defaults) || {};
+    var dv = d.vendors || {};
+    o = (o && typeof o === "object" && !Array.isArray(o.lines)) ? o : {};
+    if (o.lines && !o.vendors) o = {};
+    var srcC = Object.assign({}, d.customer || {}, (o.customer && typeof o.customer === "object") ? o.customer : {});
+    var curs = (cat && cat.currencies) || { GBP: "£" };
+    var currency = curs[srcC.currency] ? srcC.currency : "GBP";
+    var customer = {
+      name: clip(srcC.name, 120),
+      currency: currency,
+      term: termOf(srcC.term),
+      endpoints: money0(srcC.endpoints),
+      servers: money0(srcC.servers),
+      users: money0(srcC.users)
+    };
+    var srcI = Object.assign({}, d.ingest || {}, (o.ingest && typeof o.ingest === "object") ? o.ingest : {});
+    var ingest = { gbPerDay: money0(srcI.gbPerDay), retentionDays: days(srcI.retentionDays, 365), growth: frac(srcI.growth) };
+    var srcL = Object.assign({}, d.legacy || {}, (o.legacy && typeof o.legacy === "object") ? o.legacy : {});
+    var legacy = {
+      on: srcL.on !== false && srcL.on !== 0,
+      name: clip(srcL.name || "Legacy tooling", 160),
+      systems: money0(srcL.systems),
+      costPerSystem: money0(srcL.costPerSystem),
+      subscription: money0(srcL.subscription),
+      fte: Math.min(500, money0(srcL.fte)),
+      fteCost: money0(srcL.fteCost)
+    };
+    if (o.legacy && o.legacy.on === false) legacy.on = false;
+    var srcP = Object.assign({}, d.people || {}, (o.people && typeof o.people === "object") ? o.people : {});
+    var people = { analystCost: money0(srcP.analystCost), incidents: money0(srcP.incidents), adHocIr: money0(srcP.adHocIr) };
+    var vendors = {};
+    var srcV = (o.vendors && typeof o.vendors === "object") ? o.vendors : {};
+    VENDOR_IDS.forEach(function (id) { vendors[id] = freshVendor(srcV[id], dv[id], id); });
+    return {
+      v: 2,
+      customer: customer,
+      ingest: ingest,
+      legacy: legacy,
+      people: people,
+      vendors: vendors,
+      note: clip(o.note, 600),
+      presetId: o.presetId ? clip(o.presetId, 40) : null
+    };
+  }
+
+  function defaultState(cat) { return sanitize(null, cat); }
 
   function presetState(cat, id) {
-    var p = null; cat.presets.forEach(function (x) { if (x.id === id) p = x; });
+    var p = null;
+    (cat.presets || []).forEach(function (x) { if (x.id === id) p = x; });
     if (!p) return defaultState(cat);
-    var s = defaultState(cat);
-    Object.assign(s.customer, p.customer || {});
-    s.lines = (p.lines || []).map(function (l) { return lineFromProduct(cat, l[0], l[1]); }).filter(Boolean);
-    s.platform = p.platform || null; s.addons = Object.assign({}, p.addons || {});
-    s.prices = Object.assign({}, p.sophosPrices || {});
-    if (p.endpointPhaseYear != null) s.endpointPhaseYear = p.endpointPhaseYear;
-    if (p.onboarding != null) s.onboarding = p.onboarding;
-    Object.assign(s.adv, p.adv || {});
-    s.presetId = id;
-    return s;
+    var raw = clone(p);
+    raw.presetId = p.id;
+    return sanitize(raw, cat);
   }
 
-  function qty(unit, c) {
-    var u = num(c.users), e = num(c.endpoints), sv = num(c.servers), m = num(c.mobile);
-    return { user: u, device: e + sv, server: sv, userserver: u + sv, mobile: m, flat: 1 }[unit] != null
-      ? { user: u, device: e + sv, server: sv, userserver: u + sv, mobile: m, flat: 1 }[unit] : 0;
+  function legacyAnnual(legacy) {
+    if (!legacy || !legacy.on) return 0;
+    return money0(legacy.systems) * money0(legacy.costPerSystem)
+      + money0(legacy.subscription)
+      + money0(legacy.fte) * money0(legacy.fteCost);
   }
 
-  function neededCats(s) {
-    var set = {};
-    s.lines.forEach(function (l) { if (l.retire !== "keep") l.cats.forEach(function (c) { set[c] = true; }); });
-    return set;
-  }
-
-  function suggestPlatform(s, cat) {
-    var need = neededCats(s), rank = 0;
-    Object.keys(need).forEach(function (c) { if (TIER_FOR_CAT[c]) rank = Math.max(rank, TIER_FOR_CAT[c]); });
-    if (num(s.customer.analysts) > 0) rank = Math.max(rank, 3);
-    if (!s.lines.length) rank = Math.max(rank, 3);
-    rank = Math.max(rank, 1);
-    var pick = cat.sophos.platforms[0];
-    cat.sophos.platforms.forEach(function (p) { if (p.rank === rank) pick = p; });
-    return pick.id;
-  }
-
-  function platformById(cat, id) { var r = null; cat.sophos.platforms.forEach(function (p) { if (p.id === id) r = p; }); return r || cat.sophos.platforms[2]; }
-
-  function suggestAddons(s, cat) {
-    var need = neededCats(s), out = {}, why = {};
-    cat.sophos.addons.forEach(function (a) {
-      var hits = a.covers.filter(function (c) { return need[c]; });
-      if (hits.length && !a.suggestOff) { out[a.id] = true; why[a.id] = "covers " + hits.join(", ") + " in current stack"; }
-      else out[a.id] = false;
-      if (a.newCapability && num(s.customer.mobile) > 0) { out[a.id] = true; why[a.id] = why[a.id] || "new capability for " + s.customer.mobile + " mobile devices"; }
-    });
-    return { on: out, why: why };
-  }
-
-  function resolve(s, cat) {
-    var sp = suggestPlatform(s, cat);
-    var platform = platformById(cat, s.platform || sp);
-    var sug = suggestAddons(s, cat);
-    var addons = cat.sophos.addons.map(function (a) {
-      var available = !a.requires || platform.rank >= a.requires;
-      var on = s.addons[a.id] != null ? !!s.addons[a.id] : sug.on[a.id];
-      var price = s.prices["addon_" + a.id] != null ? num(s.prices["addon_" + a.id]) : a.price;
-      return { def: a, on: on && available, available: available, suggested: sug.on[a.id], why: sug.why[a.id] || "", price: price };
-    });
-    var covered = {};
-    platform.covers.forEach(function (c) { covered[c] = true; });
-    addons.forEach(function (a) { if (a.on) a.def.covers.forEach(function (c) { covered[c] = true; }); });
-    var lines = s.lines.map(function (l) {
-      var r = l.retire;
-      if (r === "auto" || r == null) {
-        var all = l.cats.every(function (c) { return covered[c]; });
-        r = all ? (l.cats.some(function (c) { return ENDPOINT_CATS.indexOf(c) >= 0; }) ? num(s.endpointPhaseYear, 1) : 1) : "keep";
-      }
-      return { line: l, retire: r === "keep" ? "keep" : Math.max(1, Math.min(4, num(r, 1))) };
-    });
+  function lineFigures(line, customer, countRenewals) {
+    var price = money0(line.price);
+    if (line.unit === "flat") {
+      return { basis: 1, owned: 0, additional: 1, billQty: 1, annual: price, credited: 0 };
+    }
+    var basis = unitBasis(line.unit, customer);
+    var owned = money0(line.owned);
+    var additional = line.qtyMode === "manual" ? money0(line.additional) : Math.max(0, basis - owned);
+    var billQty = countRenewals ? owned + additional : additional;
     return {
-      suggestedPlatform: sp, platform: platform,
-      userPrice: s.prices["platform_" + platform.id + "_user"] != null ? num(s.prices["platform_" + platform.id + "_user"]) : platform.userPrice,
-      serverPrice: s.prices["platform_" + platform.id + "_server"] != null ? num(s.prices["platform_" + platform.id + "_server"]) : platform.serverPrice,
-      addons: addons, covered: covered, lines: lines
+      basis: basis,
+      owned: owned,
+      additional: additional,
+      billQty: billQty,
+      annual: billQty * price,
+      credited: countRenewals ? 0 : owned * price
     };
+  }
+
+  function siemYear(vendor, ingest, yearIndex) {
+    var gb = money0(ingest.gbPerDay);
+    var growth = frac(ingest.growth);
+    var factor = Math.pow(1 + growth, yearIndex);
+    var base = {
+      mode: vendor.siemMode,
+      name: vendor.siemName,
+      gbPerDay: gb * factor,
+      pricePerGb: vendor.pricePerGb,
+      includedRetentionDays: vendor.includedRetentionDays,
+      retentionPerGbMonth: vendor.retentionPerGbMonth,
+      extraDays: 0,
+      retainedGb: 0,
+      ingestAnnual: 0,
+      retentionAnnual: 0,
+      factor: factor
+    };
+    if (vendor.siemMode !== "consumption") return base;
+    var extraDays = Math.max(0, money0(ingest.retentionDays) - money0(vendor.includedRetentionDays));
+    var dayGb = gb * factor;
+    var ingestCost = dayGb * 365 * money0(vendor.pricePerGb);
+    var retainedGb = dayGb * extraDays;
+    var retentionCost = retainedGb * money0(vendor.retentionPerGbMonth) * 12;
+    base.extraDays = extraDays;
+    base.retainedGb = retainedGb;
+    base.ingestAnnual = ingestCost;
+    base.retentionAnnual = retentionCost;
+    return base;
+  }
+
+  function emptyParts(term) {
+    function z() { var a = []; for (var i = 0; i < term; i++) a.push(0); return a; }
+    return { licences: z(), siem: z(), ir: z(), people: z(), legacy: z(), oneTime: z() };
+  }
+
+  function vendorResult(id, vendor, s) {
+    var term = s.customer.term;
+    var leg = legacyAnnual(s.legacy);
+    var parts = emptyParts(term);
+    var lines = vendor.lines.map(function (line) {
+      var f = lineFigures(line, s.customer, vendor.countRenewals);
+      return {
+        id: line.id, name: line.name, unit: line.unit, price: money0(line.price),
+        qtyMode: line.qtyMode, basis: f.basis, owned: f.owned, additional: f.additional,
+        billQty: f.billQty, annual: f.annual, credited: f.credited
+      };
+    });
+    var licenceAnnual = 0;
+    lines.forEach(function (ln) { licenceAnnual += ln.annual; });
+    var peopleAnnual = money0(vendor.analystFte) * money0(s.people.analystCost);
+    var irAnnual = vendor.irMode === "retainer"
+      ? money0(vendor.irRetainer)
+      : money0(s.people.incidents) * money0(s.people.adHocIr);
+    var legacyCost = (s.legacy.on && !vendor.replacesLegacy) ? leg : 0;
+    var years = [];
+    var siem0 = null;
+    for (var y = 0; y < term; y++) {
+      var sm = siemYear(vendor, s.ingest, y);
+      if (y === 0) siem0 = sm;
+      var siemCost = sm.ingestAnnual + sm.retentionAnnual;
+      parts.licences[y] = licenceAnnual;
+      parts.siem[y] = siemCost;
+      parts.ir[y] = irAnnual;
+      parts.people[y] = peopleAnnual;
+      parts.legacy[y] = legacyCost;
+      parts.oneTime[y] = y === 0 ? money0(vendor.oneTime) : 0;
+      years.push(licenceAnnual + siemCost + irAnnual + peopleAnnual + legacyCost + parts.oneTime[y]);
+    }
+    var total = 0;
+    years.forEach(function (v) { total += v; });
+    return {
+      id: id,
+      name: vendor.name,
+      on: vendor.on,
+      note: vendor.note,
+      countRenewals: vendor.countRenewals,
+      replacesLegacy: vendor.replacesLegacy,
+      irMode: vendor.irMode,
+      analystFte: vendor.analystFte,
+      lines: lines,
+      siem: siem0,
+      parts: parts,
+      years: years,
+      total: total
+    };
+  }
+
+  function gapSentence(sophName, otherName, gap, sym) {
+    var m = fmtMoney(Math.abs(gap), sym);
+    if (Math.round(gap) === 0) return sophName + " and " + otherName + " cost the same over the term.";
+    if (gap > 0) return sophName + " is " + m + " lower than " + otherName + " over the term.";
+    return sophName + " is " + m + " higher than " + otherName + " over the term.";
+  }
+
+  function buildNarrative(s, vendors, legacyCost, sym) {
+    var c = s.customer;
+    var byId = {};
+    vendors.forEach(function (v) { byId[v.id] = v; });
+    var soph = byId.sophos;
+    var paras = [];
+    paras.push(
+      c.term + "-year TCO for " + (c.name || "this customer") + ": " +
+      n0(c.endpoints) + " endpoints, " + n0(c.servers) + " servers and " + n0(c.users) + " users. " +
+      "Retention target " + n0(s.ingest.retentionDays) + " days. Ingest is modelled at " +
+      n0(s.ingest.gbPerDay) + " GB/day" +
+      (s.ingest.growth ? ", growing " + pct(s.ingest.growth) + " a year" : "") +
+      ". That volume is a placeholder until it is measured. Every price in this summary is a placeholder assumption, not a vendor list price."
+    );
+    vendors.forEach(function (v) {
+      if (!v.on) return;
+      var bits = v.name + " is " + fmtMoney(v.years[0], sym) + " in year 1 and " + fmtMoney(v.total, sym) + " over " + c.term + " years.";
+      if (v.siem.mode === "included") {
+        bits += " " + v.siem.name + " includes ingest, so there is no per-GB charge. The included window entered here is " + n0(v.siem.includedRetentionDays) + " days.";
+      } else if (v.siem.mode === "consumption") {
+        bits += " " + v.siem.name + " is consumption-priced: year-1 ingest " + fmtMoney(v.siem.ingestAnnual, sym) +
+          " plus retention " + fmtMoney(v.siem.retentionAnnual, sym) +
+          " (" + n0(s.ingest.gbPerDay) + " GB/day, " + n0(v.siem.includedRetentionDays) + " days included, then " +
+          fmtMoney(v.siem.retentionPerGbMonth, sym) + " per GB-month).";
+      } else {
+        bits += " No SIEM is included in this option.";
+      }
+      var sunk = [];
+      v.lines.forEach(function (ln) {
+        if (ln.credited > 0) sunk.push(n0(ln.owned) + " already-owned " + ln.name + " licences are sunk and excluded (" + fmtMoney(ln.credited, sym) + " a year not in this TCO). " + n0(ln.additional) + " additional licences are costed.");
+      });
+      if (sunk.length) bits += " " + sunk.join(" ");
+      if (s.legacy.on && legacyCost > 0) {
+        bits += v.replacesLegacy
+          ? " This option removes " + s.legacy.name + " (" + fmtMoney(legacyCost, sym) + " a year)."
+          : " " + s.legacy.name + " stays in this option (" + fmtMoney(legacyCost, sym) + " a year).";
+      }
+      paras.push(bits);
+    });
+    var gaps = [];
+    vendors.forEach(function (v) {
+      if (!v.on || v.id === "sophos") return;
+      gaps.push(gapSentence(soph.name, v.name, v.total - soph.total, sym));
+    });
+    if (gaps.length) paras.push(gaps.join(" "));
+    return paras;
+  }
+
+  function unitWord(unit) {
+    return { endpoint: "endpoint", server: "server", user: "user", device: "endpoint or server", flat: "year" }[unit] || unit;
+  }
+
+  function buildAssumptions(s, vendors, sym) {
+    var rows = [];
+    function add(kind, text) { rows.push({ kind: kind, text: text }); }
+    var c = s.customer;
+    add("fact", "Estate: " + n0(c.endpoints) + " endpoints, " + n0(c.servers) + " servers, " + n0(c.users) + " users, " + c.term + "-year term. Currency " + c.currency + " changes the symbol only (no FX conversion).");
+    add("placeholder", "Ingest " + n0(s.ingest.gbPerDay) + " GB/day, retention target " + n0(s.ingest.retentionDays) + " days, volume growth " + pct(s.ingest.growth) + " a year. GB/day is not a measured volume until you replace it.");
+    if (s.legacy.on) {
+      add("fact", "Legacy tooling to retire: " + n0(s.legacy.systems) + " systems — " + s.legacy.name + ".");
+      add("placeholder", "Legacy run-cost " + fmtMoney(s.legacy.costPerSystem, sym) + " per system per year, subscription " + fmtMoney(s.legacy.subscription, sym) + " per year, " + s.legacy.fte + " FTE at " + fmtMoney(s.legacy.fteCost, sym) + " each.");
+    } else {
+      add("fact", "Legacy tooling is switched off, so it is not in any vendor total.");
+    }
+    add("placeholder", "Loaded analyst cost " + fmtMoney(s.people.analystCost, sym) + " per FTE per year. Ad-hoc incident response, where a vendor has no retainer: " + n0(s.people.incidents) + " incidents a year × " + fmtMoney(s.people.adHocIr, sym) + ".");
+    vendors.forEach(function (v) {
+      if (!v.on) return;
+      v.lines.forEach(function (ln) {
+        var qty = ln.unit === "flat"
+          ? "one annual amount"
+          : (n0(ln.billQty) + " billed (" + n0(ln.owned) + " owned " + (v.countRenewals ? "included" : "excluded") + ", " + n0(ln.additional) + " additional)");
+        add("placeholder", v.name + " — " + ln.name + ": " + fmtMoney(ln.price, sym) + " per " + unitWord(ln.unit) + " per year, " + qty + ".");
+      });
+      if (v.siem.mode === "included") {
+        add("check", v.name + " SIEM (“" + v.siem.name + "”) is included: no per-GB charge. Included window entered as " + n0(v.siem.includedRetentionDays) + " days. Published Sophos Next-Gen SIEM default retention is 13 months when this line is that product — keep or edit the days to match the quote.");
+      } else if (v.siem.mode === "consumption") {
+        add("placeholder", v.name + " — " + v.siem.name + ": " + fmtMoney(v.siem.pricePerGb, sym) + " per GB ingested, " + n0(v.siem.includedRetentionDays) + " days included, then " + fmtMoney(v.siem.retentionPerGbMonth, sym) + " per GB-month. Not a price list; commitment-tier discounts are not modelled (lower the per-GB rate to approximate one).");
+      }
+      if (v.irMode === "retainer") add("placeholder", v.name + " incident-response retainer " + fmtMoney(v.parts.ir[0], sym) + " per year.");
+      else add("placeholder", v.name + " incident response is ad-hoc (the shared incident rate above), " + fmtMoney(v.parts.ir[0], sym) + " per year.");
+      add("placeholder", v.name + " analyst effort " + v.analystFte + " FTE (" + fmtMoney(v.parts.people[0], sym) + " per year at the loaded cost above).");
+      if (s.legacy.on) add("check", v.name + (v.replacesLegacy ? " replaces the legacy tooling, so that run-cost is not in its TCO." : " does not replace the legacy tooling, so the run-cost stays in its TCO. Switch this on if their SIEM fully retires it."));
+    });
+    return rows;
   }
 
   function compute(s, cat) {
-    var R = resolve(s, cat), c = s.customer, a = s.adv, g = num(a.growth);
-    var sf = s.scenario === "Conservative" ? num(a.consFactor) : 1;
-    var curLines = [], sopLines = [];
-    R.lines.forEach(function (x) {
-      var l = x.line, q = qty(l.unit, c), costs = [];
-      for (var y = 1; y <= 3; y++) costs.push(q * num(l.price) * (l.grows ? Math.pow(1 + g, y - 1) : 1));
-      curLines.push({ name: l.name, vendor: l.vendor, uid: l.uid, qty: q, costs: costs, retire: x.retire, grows: l.grows });
-      if (x.retire === "keep") sopLines.push({ name: l.name + " (retained)", kind: "kept", costs: costs.slice() });
-      else if (x.retire > 1) sopLines.push({ name: l.name + " (until Year " + x.retire + ")", kind: "overlap",
-        costs: costs.map(function (v, i) { return i + 1 < x.retire ? v : 0; }) });
+    s = sanitize(s, cat);
+    var sym = (cat.currencies && cat.currencies[s.customer.currency]) || "£";
+    var legacyCost = legacyAnnual(s.legacy);
+    var vendors = VENDOR_IDS.map(function (id) { return vendorResult(id, s.vendors[id], s); });
+    var soph = vendors[0];
+    vendors.forEach(function (v) {
+      v.savings = v.id === "sophos" ? 0 : v.total - soph.total;
+      v.savingsByYear = v.years.map(function (yr, i) { return yr - soph.years[i]; });
     });
-    var pu = num(c.users) * R.userPrice, ps = num(c.servers) * R.serverPrice;
-    var sophosProducts = [{ name: R.platform.name + " (users)", kind: "sophos", costs: [pu, pu, pu] }];
-    if (num(c.servers) > 0) sophosProducts.push({ name: R.platform.name + " (servers)", kind: "sophos", costs: [ps, ps, ps] });
-    R.addons.forEach(function (ad) {
-      if (!ad.on) return;
-      var v = qty(ad.def.unit, c) * ad.price;
-      sophosProducts.push({ name: ad.def.name, kind: "sophos", id: ad.def.id, costs: [v, v, v] });
-    });
-    if (num(s.onboarding) > 0) sophosProducts.push({ name: "Onboarding / migration (one-time)", kind: "sophos", costs: [num(s.onboarding), 0, 0] });
-    sopLines = sophosProducts.concat(sopLines);
-    var sum3 = function (rows) { var t = [0, 0, 0]; rows.forEach(function (r) { for (var i = 0; i < 3; i++) t[i] += r.costs[i]; }); return t; };
-    var cur = sum3(curLines), sop = sum3(sopLines);
-    var hard = cur.map(function (v, i) { return v - sop[i]; });
-    var offload = R.platform.offload === "mdr" ? num(a.offloadMDR) : R.platform.offload === "xdr" ? num(a.offloadXDR) : 0;
-    var analystVal = num(c.analysts) * num(c.analystCost) * num(a.triagePct) * offload * sf;
-    var hours = num(c.analysts) * num(a.analystHours) * num(a.triagePct) * offload * sf;
-    var dh = Math.max(0, (num(a.curMTTD) + num(a.curMTTR)) - (num(a.sMTTD) + num(a.sMTTR)));
-    var incidentVal = num(a.incidents) * dh * num(a.incidentCostHr) * sf;
-    var insVal = num(a.insPremium) * num(a.insReduction) * sf;
-    var soft = analystVal + incidentVal + insVal;
-    var total = hard.map(function (h) { return h + soft; });
-    var cum = [], acc = 0; total.forEach(function (t) { acc += t; cum.push(acc); });
-    var S = function (arr) { return arr.reduce(function (p, q) { return p + q; }, 0); };
-    var cur3 = S(cur), sop3 = S(sop), tot3 = S(total);
-    // Investment = Sophos-side cost excluding tools the customer keeps anyway (shown on both sides).
-    var kept = sum3(sopLines.filter(function (l) { return l.kind === "kept"; }));
-    var inv = sop.map(function (v, i) { return v - kept[i]; }), inv3 = S(inv);
+    var narrative = buildNarrative(s, vendors, legacyCost, sym);
     return {
-      resolved: R, sf: sf, offload: offload, curLines: curLines, sopLines: sopLines, cur: cur, sop: sop, hard: hard,
-      analystVal: analystVal, hours: hours, fte: num(a.analystHours) ? hours / num(a.analystHours) : 0,
-      incidentVal: incidentVal, insVal: insVal, soft: soft, total: total, cum: cum,
-      cur3: cur3, sop3: sop3, hard3: S(hard), soft3: soft * 3, tot3: tot3, avg: tot3 / 3,
-      inv: inv, inv3: inv3, kept: kept,
-      roi: inv3 ? tot3 / inv3 : 0, payback: (cur[0] - kept[0] + soft) > 0 ? inv[0] / ((cur[0] - kept[0] + soft) / 12) : 0,
-      tcoRed: cur3 ? S(hard) / cur3 : 0,
-      mttdImp: num(a.curMTTD) ? 1 - num(a.sMTTD) / num(a.curMTTD) : 0,
-      mttrImp: num(a.curMTTR) ? 1 - num(a.sMTTR) / num(a.curMTTR) : 0,
-      incHours: num(a.incidents) * dh, dh: dh
+      term: s.customer.term,
+      currency: s.customer.currency,
+      sym: sym,
+      legacyAnnual: legacyCost,
+      vendors: vendors,
+      narrative: narrative,
+      summaryText: narrative.join("\n\n"),
+      assumptions: buildAssumptions(s, vendors, sym)
     };
   }
 
-  function fmtMoney(x, sym) { return (x < 0 ? "-" : "") + sym + Math.round(Math.abs(x)).toLocaleString("en-GB"); }
-  function pct(x) { return Math.round(x * 100) + "%"; }
-
-  function talkingPoints(s, r, cat) {
-    var sym = cat.currencies[s.customer.currency] || "£", M = function (x) { return fmtMoney(x, sym); };
-    var vendors = [], vn = {};
-    s.lines.forEach(function (l) { if (vendors.indexOf(l.vendor) < 0) vendors.push(l.vendor); });
-    cat.competitors.forEach(function (c) { vn[c.id] = c.name; });
-    var named = vendors.filter(function (v) { return v !== "other" && v !== "custom"; }).map(function (v) { return vn[v]; });
-    var R = r.resolved, a = s.adv;
-    var sophosNames = [R.platform.name].concat(R.addons.filter(function (x) { return x.on; }).map(function (x) { return x.def.name; }));
-    var consumption = r.curLines.filter(function (l) { return l.grows; }).map(function (l) { return l.name; });
-    var kept = r.curLines.filter(function (l) { return l.retire === "keep"; }).map(function (l) { return l.name; });
-    var mdr = R.platform.offload === "mdr", ngsiem = R.addons.some(function (x) { return x.on && x.def.id === "ngsiem"; });
-    var storage = R.addons.some(function (x) { return x.on && x.def.id === "storage1y"; });
-    var P = { CFO: [], Procurement: [], CISO: [], "Risk & insurance": [] };
-    if (r.hard3 > 0) P.CFO.push("3-year cost falls from " + M(r.cur3) + " to " + M(r.sop3) + " - " + pct(r.tcoRed) + " lower (" + M(r.hard3) + " hard saving).");
-    else P.CFO.push("3-year Sophos cost is " + M(r.sop3) + " vs " + M(r.cur3) + " today; the value case rests on productivity and risk reduction (" + M(r.soft3) + " over 3 years).");
-    P.CFO.push("Payback in about " + r.payback.toFixed(1) + " months; 3-year ROI of " + pct(r.roi) + " including productivity and risk value.");
-    if (consumption.length) P.CFO.push(consumption.length + " current line(s) are consumption/ingest-billed (" + consumption.join("; ") + ") and are modelled growing " + pct(a.growth) + " a year. Sophos is priced per user/server and stays flat for the term.");
-    if (r.analystVal > 0) P.CFO.push("Analyst capacity worth " + M(r.analystVal) + " a year is redeployed to higher-value work - not necessarily a headcount cut.");
-    P.Procurement.push("Consolidates " + s.lines.length + " current product line(s)" + (named.length ? " from " + named.join(", ") : "") + " into one Sophos platform: " + sophosNames.join(", ") + ".");
-    P.Procurement.push("Predictable per-user/server pricing for the term - no ingest true-ups or storage overages.");
-    if (s.lines.some(function (l) { return l.cats.some(function (c) { return ENDPOINT_CATS.indexOf(c) >= 0; }); }))
-      P.Procurement.push("Phased transition: existing endpoint/EDR retired from Year " + s.endpointPhaseYear + " so current contracts can run to term - no rip-and-replace.");
-    if (kept.length) P.Procurement.push("Retained alongside Sophos (cost shown on both sides): " + kept.join("; ") + ".");
-    P.CISO.push("Mean time to detect " + a.curMTTD + "h -> " + a.sMTTD + "h (" + pct(r.mttdImp) + " faster); respond " + a.curMTTR + "h -> " + a.sMTTR + "h (" + pct(r.mttrImp) + " faster).");
-    if (mdr) P.CISO.push("Sophos MDR provides 24/7 triage and response, freeing ~" + Math.round(r.hours).toLocaleString("en-GB") + " analyst hours a year (" + r.fte.toFixed(1) + " FTE) for hunting, engineering and projects.");
-    else if (r.hours > 0) P.CISO.push("Sophos XDR automation frees ~" + Math.round(r.hours).toLocaleString("en-GB") + " analyst hours a year; Sophos MDR would add 24/7 managed response.");
-    if (ngsiem) P.CISO.push("13 months of searchable retention with Sophos Next-Gen SIEM by default, ingesting firewall and third-party logs without an ingest meter [S4][S5].");
-    else if (storage) P.CISO.push("Data lake retention extended from 90 days to 1 year with the Data Storage 1-year pack [S6].");
-    else P.CISO.push("Note: standard Sophos MDR/XDR data lake retention is 90 days [S2]; add Next-Gen SIEM (13 months) if longer retention is required [S4].");
-    if (R.platform.rank >= 2) P.CISO.push("Response automation is built into the platform - no separate SOAR licence needed.");
-    if (R.addons.some(function (x) { return x.on && x.def.id === "mobile"; })) P.CISO.push("New coverage: Sophos Mobile for " + s.customer.mobile + " phones/tablets.");
-    if (num(a.insPremium) > 0) P["Risk & insurance"].push("Faster detection and response supports the cyber-insurance conversation; a potential " + pct(a.insReduction) + " premium reduction is modelled as " + M(r.insVal) + "/yr (potential - not guaranteed).");
-    P["Risk & insurance"].push("Context: IBM Cost of a Data Breach 2025 (UK) - average breach £3.29m; organisations using security AI and automation extensively averaged £3.11m vs £3.78m without [S18].");
-    var map = { cfo: "CFO", procurement: "Procurement", ciso: "CISO" };
-    vendors.forEach(function (v) {
-      var comp = null; cat.competitors.forEach(function (c) { if (c.id === v) comp = c; });
-      if (!comp || !comp.points) return;
-      Object.keys(map).forEach(function (k) { (comp.points[k] || []).forEach(function (t) { P[map[k]].push("vs " + comp.name + ": " + t); }); });
-    });
-    return P;
-  }
-
-  var api = { compute: compute, resolve: resolve, defaultState: defaultState, presetState: presetState, lineFromProduct: lineFromProduct,
-              findProduct: findProduct, qty: qty, talkingPoints: talkingPoints, fmtMoney: fmtMoney, pct: pct, num: num };
-  if (typeof module !== "undefined" && module.exports) module.exports = api; else root.ROIModel = api;
+  var api = {
+    vendorIds: VENDOR_IDS,
+    compute: compute,
+    sanitize: sanitize,
+    defaultState: defaultState,
+    presetState: presetState,
+    lineFigures: lineFigures,
+    legacyAnnual: legacyAnnual,
+    unitBasis: unitBasis,
+    fmtMoney: fmtMoney,
+    pct: pct,
+    num: num,
+    n0: n0
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.ROIModel = api;
 })(typeof window !== "undefined" ? window : this);
